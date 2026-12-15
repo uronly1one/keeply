@@ -197,15 +197,15 @@ function draw(ctx,W,H,o){
   ctx.fillStyle='#000';ctx.fillRect(0,0,W,H);
   if(frame){
     const zoom=opt.fx==='zoom'?1+.06*(t/dur):1;
-    let L=opt.layout;
-    if(L==='auto')L=W>=H?'face':(frame.width>frame.height?'face':'fit');
+    let L=clip.layoutUsed||opt.layout;
+    if(L==='auto')L=frame.width>frame.height*1.2&&H>W?'fit':'face';
     if(L==='fit'||L==='square'){
       blurBg(ctx,W,H,tiny,tx,frame);
       const ar=L==='square'?1:frame.width/frame.height;
       let w=W,h=W/ar; if(h>H){h=H;w=H*ar;}
       cover(ctx,frame,(W-w)/2,(H-h)/2,w,h,.5,zoom);
     }else if(L==='split'){
-      cover(ctx,frame,0,0,W,H/2,.27,zoom); cover(ctx,frame,0,H/2,W,H/2,.73,zoom);
+      const sx=clip.splitX||[.27,.73];cover(ctx,frame,0,0,W,H/2,sx[0],zoom*1.5,.4); cover(ctx,frame,0,H/2,W,H/2,sx[1],zoom*1.5,.4);
       ctx.fillStyle='#000';ctx.fillRect(0,H/2-2,W,4);
     }else if(L==='game'&&game){
       cover(ctx,frame,0,0,W,H/2,faceX(clip,t),zoom); cover(ctx,game,0,H/2,W,H/2);

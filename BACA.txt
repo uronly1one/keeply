@@ -1,7 +1,13 @@
-KEEPLY 1.1
+KEEPLY 1.2
 Pasang: unggah SEMUA file (tanpa folder) ke repo GitHub, lalu Settings > Pages > branch main.
 Buka link-nya di Chrome HP, menu titik tiga > Instal aplikasi.
 Saat update: unggah file baru menimpa yang lama, lalu di aplikasi buka Akun > Cek pembaruan.
+
+Catatan versi 1.2
+- Instruksi AI: cari momen berdasarkan topik/kata (membaca isi video dulu, lebih lama)
+- Deteksi wajah kini ada di dalam aplikasi (tanpa internet): Fokus Wajah mengikuti wajah
+- Auto memilih per klip: Split (2 orang), Fokus Wajah (1 orang), atau Fit + Blur
+- Gameplay: minta video gameplay langsung saat dipilih
 
 Catatan versi 1.1
 - Dicoba tetap merender saat layar mati / pindah aplikasi (memutar suara sangat pelan; musik lain bisa terjeda)

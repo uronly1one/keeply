@@ -1,4 +1,4 @@
-const VERSION='1.1';
+const VERSION='1.2';
 const $=(s,el=document)=>el.querySelector(s), $$=(s,el=document)=>[...el.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const P={menu:'M4 6h16M4 12h16M4 18h16',x:'M6 6l12 12M18 6L6 18',plus:'M12 5v14M5 12h14',clip:'M4 10h16v9H4zM4 10l-1-4 15-3 1 4zM8 5l3 4M13 4l3 4',
@@ -30,7 +30,7 @@ const AI=(a,p)=>call(aw||=make('ai.js'),'asr',a,p,[a.pcm.buffer]);
 function killWorkers(){rw?.terminate();aw?.terminate();rw=aw=null;for(const p of waits.values())p.no(new Error('dibatalkan'));waits.clear();}
 
 /* ---------- pilih momen ---------- */
-function pickMoments(energy,from,to,n,min,max){
+function pickMoments(energy,from,to,n,min,max,bonus){
   const total=to-from, len=Math.min(total,Math.max(min,Math.min(max,(min+max)/2)));
   const sorted=[...energy].sort((a,b)=>a-b), loud=sorted[Math.floor(sorted.length*.8)]||1e-6;
   const at=t=>energy[Math.max(0,Math.min(energy.length-1,Math.round(t*2)))]||0;
@@ -38,7 +38,7 @@ function pickMoments(energy,from,to,n,min,max){
   const cands=[];
   for(let s=0;s+len<=total+.01;s+=2){let sum=0,sq=0,talk=0,m=0;
     for(let i=Math.floor(s*2);i<Math.floor((s+len)*2)&&i<energy.length;i++){const e=energy[i];sum+=e;sq+=e*e;talk+=e>loud*.25;m++;}
-    const mean=sum/(m||1);cands.push({s,score:talk/(m||1)+mean/loud+Math.sqrt(Math.max(0,sq/(m||1)-mean*mean))/loud});}
+    const mean=sum/(m||1);cands.push({s,score:talk/(m||1)+mean/loud+Math.sqrt(Math.max(0,sq/(m||1)-mean*mean))/loud+(bonus?bonus(from+s,len):0)});}
   cands.sort((a,b)=>b.score-a.score);
   const out=[];
   for(const c of cands){if(out.length>=n)break;
@@ -56,23 +56,29 @@ function toGroups(chunks,dur){
 }
 const hookFrom=g=>{const s=g.flatMap(x=>x.w.map(w=>w.t)).slice(0,7).join(' ').replace(/[.,;:]+$/,'');return s?s[0].toUpperCase()+s.slice(1):'';};
 
-/* ---------- wajah (opsional, unduh sekali) ---------- */
-let detector;
+/* ---------- wajah (lokal, tanpa internet) ---------- */
 async function faces(file,start,end){
   try{
-    if(!detector){const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
-      const v=await import(base+'/vision_bundle.mjs');
-      detector=await v.FaceDetector.createFromOptions(await v.FilesetResolver.forVisionTasks(base+'/wasm'),
-        {baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite'},runningMode:'IMAGE'});}
-    const vid=document.createElement('video');vid.muted=true;vid.preload='auto';vid.src=URL.createObjectURL(file);
-    const once=ev=>new Promise((ok,no)=>{const h=setTimeout(()=>no(new Error('timeout')),6000);vid.addEventListener(ev,()=>{clearTimeout(h);ok();},{once:true});});
-    await once('loadeddata');const out=[];let last=.5;
-    for(let t=start;t<end;t+=1.5){const w=once('seeked');vid.currentTime=t;await w;
-      const d=detector.detect(vid).detections.sort((a,b)=>b.boundingBox.width-a.boundingBox.width)[0];
-      if(d)last=(d.boundingBox.originX+d.boundingBox.width/2)/vid.videoWidth;
-      out.push({t:t-start,x:last});}
-    URL.revokeObjectURL(vid.src);return out;
+    const F=await import('./face.js');await F.load();
+    const vid=document.createElement('video');vid.muted=true;vid.preload='auto';vid.playsInline=true;const url=URL.createObjectURL(file);vid.src=url;
+    const once=ev=>new Promise((ok,no)=>{const h=setTimeout(()=>no(new Error('timeout')),8000);vid.addEventListener(ev,()=>{clearTimeout(h);ok();},{once:true});});
+    await once('loadeddata');
+    const cv=document.createElement('canvas'),k=Math.min(1,640/vid.videoWidth);cv.width=Math.round(vid.videoWidth*k);cv.height=Math.round(vid.videoHeight*k);
+    const cx=cv.getContext('2d'),out=[];let lastX=.5;
+    for(let t=start;t<end;t+=1.5){const w=once('seeked');vid.currentTime=t;await w;cx.drawImage(vid,0,0,cv.width,cv.height);
+      const f=await F.detect(cv);
+      if(f.length){const big=[...f].sort((a,b)=>b.w-a.w)[0];lastX=lastX*.35+big.x*.65;}
+      out.push({t:t-start,x:lastX,n:f.length,xs:f.slice(0,2).map(a=>a.x)});}
+    URL.revokeObjectURL(url);return out;
   }catch(e){console.warn('wajah',e);return null;}
+}
+function decideLayout(c,o){
+  if(o.layout!=='auto')return o.layout;
+  if(!(c.ar>1.2))return 'face';
+  const f=c.faces;if(!f||!f.length)return 'fit';
+  const two=f.filter(s=>s.n>=2&&s.xs.length>=2&&s.xs[1]-s.xs[0]>.25);
+  if(two.length/f.length>.3){const med=a=>[...a].sort((x,y)=>x-y)[a.length>>1];c.splitX=[med(two.map(s=>s.xs[0])),med(two.map(s=>s.xs[1]))];return 'split';}
+  return f.filter(s=>s.n>=1).length/f.length>.25?'face':'fit';
 }
 
 /* ---------- tahan hidup saat layar mati / pindah aplikasi ---------- */
@@ -93,6 +99,35 @@ function startAlive(){           // harus dipanggil langsung dari sentuhan tombo
     for(const a of ['play','pause'])try{navigator.mediaSession.setActionHandler(a,()=>alive.play());}catch{}}
 }
 function stopAlive(){alive?.pause();if(navigator.mediaSession)navigator.mediaSession.metadata=null;}
+
+async function transcribe(pcm,o,onp){
+  const ask=(threads,data)=>AI({pcm:data,lang:o.lang,quality:o.quality,threads},onp);
+  const cores=crossOriginIsolated?Math.min(4,navigator.hardwareConcurrency||1):1;
+  try{return await ask(cores,pcm.slice());}
+  catch(e){if(cores===1||e.message==='dibatalkan')throw e;aw?.terminate();aw=null;return await ask(1,pcm);}
+}
+/* ---------- instruksi AI: cari momen sesuai kata/topik ---------- */
+const STOP=new Set('yang dan di ke dari untuk tentang cari carikan klip momen bagian saat ketika bahas membahas pembahasan topik yg dg dengan atau pada itu ini aja saja tolong buat buatkan video'.split(' '));
+const TOPIC=[[/lucu|ketawa|kocak|humor/,'haha wkwk lucu ketawa kocak gokil receh ngakak'],[/uang|bisnis|cuan|duit|kaya/,'uang bisnis cuan duit profit untung gaji investasi rupiah juta miliar'],[/tips|trik|cara/,'tips trik cara rahasia kunci langkah'],[/sedih|haru|nangis/,'sedih nangis haru kehilangan menyesal'],[/motivasi|semangat|sukses/,'semangat sukses bangkit berjuang mimpi gagal'],[/debat|kontroversi|marah|konflik/,'salah bohong marah debat kontroversi tidak setuju'],[/takut|horor|seram|mistis/,'takut seram hantu mistis ngeri']];
+function keywords(text){
+  const low=text.toLowerCase(),k=new Set(low.split(/[^\p{L}\p{N}]+/u).filter(w=>w.length>=3&&!STOP.has(w)));
+  for(const [re,w] of TOPIC)if(re.test(low))w.split(' ').forEach(x=>k.add(x));
+  return [...k];
+}
+async function transcribeRange(from,to){
+  const key=`tr:${source.name}:${source.size}:${Math.round(from)}:${Math.round(to)}:${opt.lang}:${opt.quality}`;
+  const hit=await dget(key).catch(()=>null);if(hit)return hit;
+  const words=[],STEP=120;
+  for(let s=from;s<to;s+=STEP){
+    const e=Math.min(to,s+STEP),frac=(s-from)/(to-from),part=(e-s)/(to-from);
+    status(`Membaca isi video ${Math.round(frac*100)}%…`,.1+.5*frac);
+    const pcm=await R('pcm',{file:source,start:s,end:e});
+    const ch=await transcribe(pcm,opt,p=>status(p.download!==undefined?`Mengunduh AI (sekali saja) ${Math.round(p.download*100)}% dari ${Math.round(p.mb)} MB`:`Membaca isi video ${Math.round(frac*100)}%…`,.1+.5*frac));
+    for(const c of ch){const t=c.text.trim();if(!t)continue;const a=(c.timestamp[0]??0)+s;words.push({t,s:a,e:(c.timestamp[1]??c.timestamp[0]+.4)+s});}
+  }
+  try{await dset(key,words);}catch{}
+  return words;
+}
 
 /* ---------- proses utama ---------- */
 let lock=null;
@@ -121,17 +156,14 @@ async function run(todo){
       if(!c.groups&&o.sub!=='off'&&c.hasAudio){
         try{status(`${label}: mengambil suara…`,base);
           const pcm=await R('pcm',{file:source,start:c.start,end:c.end});
-          const ask=(threads,data)=>AI({pcm:data,lang:o.lang,quality:o.quality,threads},p=>status(p.download!==undefined?`Mengunduh AI subtitle (sekali saja) ${Math.round(p.download*100)}% dari ${Math.round(p.mb)} MB`:`${label}: AI sedang mendengarkan…`,base+span*.15));
-          const cores=crossOriginIsolated?Math.min(4,navigator.hardwareConcurrency||1):1;
-          let chunks;
-          try{chunks=await ask(cores,pcm.slice());}
-          catch(e){if(cores===1||e.message==='dibatalkan')throw e;aw?.terminate();aw=null;chunks=await ask(1,pcm);}
+          const chunks=await transcribe(pcm,o,p=>status(p.download!==undefined?`Mengunduh AI subtitle (sekali saja) ${Math.round(p.download*100)}% dari ${Math.round(p.mb)} MB`:`${label}: AI sedang mendengarkan…`,base+span*.15));
           c.groups=toGroups(chunks,c.end-c.start);
           if(!c.title)c.title=hookFrom(c.groups);
         }catch(e){if(e.message==='dibatalkan')throw e;aw?.terminate();aw=null;console.warn(e);toast('Subtitle AI gagal (cek internet untuk unduhan pertama). Klip tetap dibuat.',6000);}
         await persist();
       }
-      if(!c.faces&&['auto','face','game'].includes(o.layout)){status(`${label}: mencari wajah…`,base+span*.25);c.faces=await faces(source,c.start,c.end);}
+      if(c.faces===null||c.faces===undefined){if(['auto','face','game'].includes(o.layout)&&!(o.layout==='auto'&&!(c.ar>1.2))){status(`${label}: mencari wajah…`,base+span*.25);c.faces=await faces(source,c.start,c.end);if(!c.faces)toast('Deteksi wajah gagal. Posisi potong tengah dipakai.',5000);}}
+      c.layoutUsed=decideLayout(c,o);
       try{await renderClip(c,o,label,base+span*.3,span*.7);}
       catch(e){if(e.message==='dibatalkan')throw e;c.error=e.message;rw?.terminate();rw=null;}
       await persist();view();
@@ -145,22 +177,32 @@ async function run(todo){
 }
 async function createClips(){
   startAlive();
-  if(opt.layout==='game'&&!await dget('gameplay'))return stopAlive(),toast('Pilih dulu video gameplay di Merek & Musik.');
+  if(opt.layout==='game'&&!await dget('gameplay')){const f=await pickFile('video/*');if(!f)return stopAlive(),toast('Gameplay butuh satu video pendamping.');await dset('gameplay',f);}
   job={text:'Mencari momen terbaik…',p:0};location.hash='#klip';view();keepAwake();
   let todo=[];
   try{
     navigator.storage.persist?.();
     const energy=await R('energy',{file:source,start:range[0],end:range[1]},p=>status('Mencari momen terbaik… '+Math.round(p*100)+'%',p*.1));
-    let m=pickMoments(energy,range[0],range[1],opt.count,opt.min,opt.max);
+    const instr=(opt.instr||'').trim();let words=null,bonus=null;
+    if(instr&&info.hasAudio){
+      words=await transcribeRange(range[0],range[1]);
+      const kw=keywords(instr),hits=words.filter(w=>kw.some(k=>w.t.toLowerCase().includes(k))).map(w=>w.s);
+      if(hits.length)bonus=(s,len)=>{let n=0;for(const h of hits)if(h>=s&&h<s+len)n++;return Math.min(4,n/(len/15));};
+      else toast(`Kata "${instr}" tidak ditemukan di video. Memakai momen terbaik.`,6000);
+    }
+    let m=pickMoments(energy,range[0],range[1],opt.count,opt.min,opt.max,bonus);
     if(opt.order==='time')m.sort((a,b)=>a.start-b.start);
     const stamp=Date.now();
-    todo=m.map((x,i)=>({id:`k${stamp}_${i+1}`,start:x.start,end:x.end,title:'',groups:null,faces:null,focus:50,hasAudio:info.hasAudio,source:source.name,opt:{...opt},done:false}));
+    todo=m.map((x,i)=>{
+      const g=words?toGroups(words.filter(w=>w.s>=x.start&&w.s<x.end).map(w=>({text:w.t,timestamp:[w.s-x.start,w.e-x.start]})),x.end-x.start):null;
+      return {id:`k${stamp}_${i+1}`,start:x.start,end:x.end,title:g?hookFrom(g):'',groups:g&&g.length?g:null,faces:null,focus:50,hasAudio:info.hasAudio,ar:info.width/info.height,source:source.name,opt:{...opt},done:false};});
     clips.unshift(...todo);
     await persist();
     try{await dset('source',source);}catch{toast('Ruang HP kurang: render tidak bisa dilanjutkan jika aplikasi ditutup.');}
   }catch(e){job=null;stopAlive();if(e.message!=='dibatalkan')toast(e.message,6000);return view();}
   job=null;run(todo);
 }
+function pickFile(accept){return new Promise(ok=>{const i=document.createElement('input');i.type='file';i.accept=accept;i.onchange=()=>ok(i.files[0]||null);i.oncancel=()=>ok(null);i.click();});}
 function cancel(){killWorkers();job=null;stopAlive();view();}
 
 /* ---------- berkas hasil ---------- */
@@ -196,7 +238,15 @@ const layoutDemo=k=>`<div class="demo"><div class="phone">${{auto:'<b style="fon
 function subDemo(k){const c=opt.color;return `<div class="demo">${k==='off'?'—':k==='pill'?`Ini <span style="background:${c};color:#000;border-radius:5px;padding:0 4px">yang</span> penting`:`<span style="${k==='default'?'background:#000;padding:2px 6px;':''}${k==='neon'?`text-shadow:0 0 8px ${c};`:''}font-size:${k==='besar'?16:11}px"><span style="color:${c}">HOOK</span> KUNCI</span>`}</div>`;}
 function grid(key,map,demo,cls=''){return `<div class="grid ${cls}">${Object.entries(map).map(([k,n])=>`<button class="opt ${String(opt[key])===k?'on':''}" data-k="${key}" data-v="${k}">${demo?demo(k):''}${n}</button>`).join('')}</div>`;}
 function bindOpts(b,again){$$('[data-k]',b).forEach(x=>x.onclick=()=>{let v=x.dataset.v;if(v==='true'||v==='false')v=v==='true';set(x.dataset.k,v);again();});}
-const openLayout=()=>sheet('Rasio &amp; tampilan',`<p class="mut small">Rasio</p>${grid('ratio',{'9:16':'9:16','16:9':'16:9','1:1':'1:1','4:5':'4:5'},null,'two')}<h2>Tampilan</h2>${grid('layout',LAYOUTS,layoutDemo)}<p class="mut small" style="margin-top:12px">Auto memilih tata letak dari bentuk video. Fokus Wajah mengikuti wajah. Gameplay memakai video pilihanmu di Merek &amp; Musik.</p>`,b=>bindOpts(b,()=>{openLayout();view();}));
+const openLayout=async()=>{const gp=await dget('gameplay');return sheet('Rasio &amp; tampilan',`<p class="mut small">Rasio</p>${grid('ratio',{'9:16':'9:16','16:9':'16:9','1:1':'1:1','4:5':'4:5'},null,'two')}<h2>Tampilan</h2>${grid('layout',LAYOUTS,layoutDemo)}<p class="mut small" style="margin-top:12px">Auto memilih tata letak dari bentuk video. Fokus Wajah mengikuti wajah. Gameplay menaruh wajah di atas dan video gameplay pilihanmu di bawah.</p>
+${opt.layout==='game'?`<label class="pill" style="margin-top:10px">${gp?'Gameplay: '+esc(gp.name.slice(0,22))+' (ganti)':'Pilih video gameplay'}<input type="file" hidden accept="video/*" id="gpf"></label>`:''}`,b=>{bindOpts(b,()=>{openLayout();view();});$('#gpf',b)&&($('#gpf',b).onchange=async e=>{if(e.target.files[0]){await dset('gameplay',e.target.files[0]);openLayout();}});});};
+const openInstr=()=>sheet('Instruksi AI',`<p class="mut small">Tulis topik atau kata yang ingin dicari. Keeply membaca isi video, lalu memilih bagian yang membahasnya. Kosongkan untuk momen terbaik otomatis.</p>
+<textarea class="field" id="ins" rows="3" maxlength="120" placeholder="Contoh: bahas soal uang">${esc(opt.instr||'')}</textarea>
+<div class="wraprow" style="margin:12px 0">${['momen lucu','soal uang & bisnis','tips & trik','motivasi','debat & konflik'].map(t=>`<button class="pill" data-chip="${t}">${t}</button>`).join('')}</div>
+<p class="small mut">Butuh membaca seluruh bagian video, jadi lebih lama. Pakai <b>Pilih bagian video</b> untuk mempersempit. Hasil bacaan disimpan, jadi pembuatan kedua kalinya lebih cepat.</p>
+<button class="btn ac" id="insOk" style="margin-top:12px">Simpan</button>`,b=>{
+  $$('[data-chip]',b).forEach(x=>x.onclick=()=>$('#ins',b).value=x.dataset.chip);
+  $('#insOk',b).onclick=()=>{set('instr',$('#ins',b).value.trim());closeSheet();view();};});
 const openSub=()=>sheet('Gaya subtitle',`${grid('sub',SUBS,subDemo)}<h2>Warna &amp; ukuran</h2>${grid('subSize',{kecil:'Kecil',auto:'Otomatis',besar:'Besar'})}
 <div class="seg">${[['subBg','bg','Latar hitam'],['subBg','outline','Garis tepi']].map(([k,v,n])=>`<button data-k="${k}" data-v="${v}" class="${opt[k]===v?'on':''}">${n}</button>`).join('')}</div>
 <div class="seg">${[[true,'KAPITAL'],[false,'Biasa']].map(([v,n])=>`<button data-k="caps" data-v="${v}" class="${opt.caps===v?'on':''}">${n}</button>`).join('')}</div>
@@ -260,6 +310,7 @@ const pages={
     <details><summary>Pilih bagian video</summary><div class="grid two" style="margin-top:10px"><label class="small mut">Dari (menit)<input class="field" type="number" step="0.5" id="r0" value="${(range[0]/60).toFixed(1)}"></label><label class="small mut">Sampai (menit)<input class="field" type="number" step="0.5" id="r1" value="${(range[1]/60).toFixed(1)}"></label></div></details>
     <h2>Jumlah klip</h2><div class="stepper"><button data-n="-1">−</button><span>${opt.count} klip</span><button data-n="1">+</button></div>
     <h2>Urutan klip</h2><select class="field" data-sel="order"><option value="best" ${opt.order==='best'?'selected':''}>Momen terbaik</option><option value="time" ${opt.order==='time'?'selected':''}>Sesuai urutan video</option></select>
+    ${styleRow('sInstr','✎','Instruksi AI',opt.instr?esc(opt.instr.slice(0,40)):'Opsional')}
     <h2>Gaya klip</h2>${styleRow('sLayout','▯','Tampilan',LAYOUTS[opt.layout]+' · '+opt.ratio)}${styleRow('sSub',`<span style="color:${opt.color}">HOOK</span>`,'Subtitle',SUBS[opt.sub])}${styleRow('sHook','Aa','Judul pembuka',HOOKS[opt.hook])}
     <h2>Atur klip ini</h2><div class="wraprow">
       <label class="pill">Panjang klip<select id="len">${[[15,30],[30,60],[30,90],[60,120]].map(([a,b])=>`<option value="${a},${b}" ${opt.min===a&&opt.max===b?'selected':''}>${a}–${b}s</option>`).join('')}</select></label>
@@ -274,7 +325,7 @@ const pages={
     const pu=URL.createObjectURL(source);urls.push(pu);$('#pv').src=pu+'#t=1';
     $('#change').onclick=()=>{source=null;view();};
     $$('[data-n]',m).forEach(b=>b.onclick=()=>{set('count',Math.max(1,Math.min(10,opt.count+ +b.dataset.n)));keep(view);});
-    $('#sLayout').onclick=openLayout;$('#sSub').onclick=openSub;$('#sHook').onclick=openHook;
+    $('#sInstr').onclick=openInstr;$('#sLayout').onclick=openLayout;$('#sSub').onclick=openSub;$('#sHook').onclick=openHook;
     $('#len').onchange=e=>{const [a,b]=e.target.value.split(',').map(Number);set('min',a);set('max',b);};
     $$('[data-sel]',m).forEach(s=>s.onchange=()=>set(s.dataset.sel,s.value));
     $$('[data-sw]',m).forEach(s=>s.onchange=()=>{set(s.dataset.sw,s.checked);if(s.dataset.sw==='music'&&s.checked)dget('music').then(x=>x||toast('Pilih lagunya di Merek & Musik.'));});
