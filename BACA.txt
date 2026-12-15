@@ -1,0 +1,10 @@
+KEEPLY 1.0
+Pasang: unggah SEMUA file (tanpa folder) ke repo GitHub, lalu Settings > Pages > branch main.
+Buka link-nya di Chrome HP, menu titik tiga > Instal aplikasi.
+Saat update: unggah file baru menimpa yang lama, lalu di aplikasi buka Akun > Cek pembaruan.
+
+Catatan versi 1.0
+- Video dari HP, render di latar (30 fps tetap), hasil tersimpan di HP
+- Rasio 9:16, 16:9, 1:1, 4:5; 720p/1080p
+- Subtitle AI per kata (model diunduh sekali), judul pembuka, logo, musik, gameplay, font
+- Lanjutkan render yang terputus, edit dan render ulang
