@@ -80,12 +80,12 @@ const CMD={
   async render({file,clip,opt,name,assets},prog){
     const {v,a}=await tracks(file);
     const {start,end}=clip, dur=end-start;
-    const [W,H]=size(opt.ratio,opt.hd);
+    const [W,H]=size(opt.ratio,opt.res);
     const canvas=new OffscreenCanvas(W,H), ctx=canvas.getContext('2d',{alpha:false,desynchronized:true});
     const tiny=new OffscreenCanvas(Math.round(W/24),Math.round(H/24)), tx=tiny.getContext('2d');
     if(opt.font){try{const f=new FontFace('KeeplySub',opt.font);await f.load();self.fonts.add(f);}catch{}}
 
-    const vbr=opt.hd?8e6:4.5e6;
+    const vbr={540:2.8e6,720:4.5e6,1080:8e6}[opt.res]||4.5e6;
     let format,vcodec,acodec,ext;
     if(await canEncodeVideo('avc',{width:W,height:H,bitrate:vbr})){
       format=new Mp4OutputFormat({fastStart:false}); vcodec='avc'; ext='mp4';
@@ -98,7 +98,8 @@ const CMD={
     const fname=name+'.'+ext;
     const handle=await dir.getFileHandle(fname,{create:true});
     const output=new Output({format,target:new StreamTarget(await handle.createWritable(),{chunked:true})});
-    const vsrc=new CanvasSource(canvas,{codec:vcodec,bitrate:vbr,keyFrameInterval:2,latencyMode:'quality'});
+    const hw=await canEncodeVideo(vcodec,{width:W,height:H,bitrate:vbr,hardwareAcceleration:'prefer-hardware'});
+    const vsrc=new CanvasSource(canvas,{codec:vcodec,bitrate:vbr,hardwareAcceleration:hw?'prefer-hardware':'no-preference',keyFrameInterval:2,latencyMode:'quality'});
     output.addVideoTrack(vsrc,{frameRate:FPS});
 
     // musik latar (diulang bila lebih pendek dari klip)
@@ -167,8 +168,8 @@ const CMD={
   }
 };
 
-function size(ratio,hd){
-  const s=hd?1080:720;
+function size(ratio,res){
+  const s=+res||720;
   return {'9:16':[s,s*16/9],'16:9':[s*16/9,s],'1:1':[s,s],'4:5':[s,s*5/4]}[ratio].map(n=>Math.round(n/2)*2);
 }
 // potong-isi (cover) dengan titik fokus horizontal fx (0..1)

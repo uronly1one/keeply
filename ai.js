@@ -3,11 +3,12 @@ const LIB='https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.5';
 const MODELS={cepat:'onnx-community/whisper-tiny_timestamped',akurat:'onnx-community/whisper-base_timestamped'};
 let pipe=null,loaded='';
 self.onmessage=async e=>{
-  const {id,args}=e.data, {pcm,lang,quality}=args;
+  const {id,args}=e.data, {pcm,lang,quality,threads}=args;
   try{
     if(loaded!==quality){
       const {pipeline,env}=await import(LIB);
       env.allowLocalModels=false;
+      env.backends.onnx.wasm.numThreads=threads||1;
       const files={};
       pipe=await pipeline('automatic-speech-recognition',MODELS[quality],{dtype:'q8',device:'wasm',
         progress_callback:p=>{if(p.status==='progress'){files[p.file]=[p.loaded,p.total];

@@ -1,4 +1,4 @@
-const VERSION='1.0';
+const VERSION='1.1';
 const $=(s,el=document)=>el.querySelector(s), $$=(s,el=document)=>[...el.querySelectorAll(s)];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const P={menu:'M4 6h16M4 12h16M4 18h16',x:'M6 6l12 12M18 6L6 18',plus:'M12 5v14M5 12h14',clip:'M4 10h16v9H4zM4 10l-1-4 15-3 1 4zM8 5l3 4M13 4l3 4',
@@ -13,7 +13,7 @@ function toast(m,ms=3500){const t=$('#toast');t.textContent=m;t.style.display='b
 const dbp=new Promise((ok,no)=>{const r=indexedDB.open('keeply',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);});
 async function kv(mode,fn){const db=await dbp;return new Promise((ok,no)=>{const tx=db.transaction('kv',mode),r=fn(tx.objectStore('kv'));tx.oncomplete=()=>ok(r.result);tx.onerror=tx.onabort=()=>no(tx.error);});}
 const dget=k=>kv('readonly',s=>s.get(k)), dset=(k,v)=>kv('readwrite',s=>s.put(v,k)), ddel=k=>kv('readwrite',s=>s.delete(k));
-const DEF={count:3,order:'best',min:30,max:90,layout:'auto',ratio:'9:16',hd:false,sub:'default',subSize:'auto',subBg:'bg',caps:true,color:'#ffd60a',hook:'kartu',lang:'indonesian',quality:'cepat',music:false,musicVol:.15,fx:'off',logoPos:'kanan'};
+const DEF={count:3,order:'best',min:30,max:90,layout:'auto',ratio:'9:16',res:'720',sub:'default',subSize:'auto',subBg:'bg',caps:true,color:'#ffd60a',hook:'kartu',lang:'indonesian',quality:'cepat',music:false,musicVol:.15,fx:'off',logoPos:'kanan'};
 const load=(k,d)=>{try{return {...d,...JSON.parse(localStorage.getItem(k)||'{}')};}catch{return {...d};}};
 const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));}catch{}};
 const opt=load('keeply.opt',DEF), me=load('keeply.me',{name:'Kreator',theme:'dark',photo:'',notif:false});
@@ -75,6 +75,25 @@ async function faces(file,start,end){
   }catch(e){console.warn('wajah',e);return null;}
 }
 
+/* ---------- tahan hidup saat layar mati / pindah aplikasi ---------- */
+// Chrome jarang membekukan halaman yang sedang memutar suara. Suara ini sangat pelan (nyaris tak terdengar).
+let alive=null;
+function toneUrl(){
+  const rate=8000,n=rate*10,b=new DataView(new ArrayBuffer(44+n*2));
+  const str=(o,s)=>[...s].forEach((c,i)=>b.setUint8(o+i,c.charCodeAt(0)));
+  str(0,'RIFF');b.setUint32(4,36+n*2,true);str(8,'WAVEfmt ');b.setUint32(16,16,true);b.setUint16(20,1,true);b.setUint16(22,1,true);
+  b.setUint32(24,rate,true);b.setUint32(28,rate*2,true);b.setUint16(32,2,true);b.setUint16(34,16,true);str(36,'data');b.setUint32(40,n*2,true);
+  for(let i=0;i<n;i++)b.setInt16(44+i*2,Math.round(Math.sin(2*Math.PI*40*i/rate)*110),true);
+  return URL.createObjectURL(new Blob([b],{type:'audio/wav'}));
+}
+function startAlive(){           // harus dipanggil langsung dari sentuhan tombol
+  if(!alive){alive=new Audio(toneUrl());alive.loop=true;}
+  alive.play().catch(()=>{});
+  if(navigator.mediaSession){navigator.mediaSession.metadata=new MediaMetadata({title:'Keeply sedang merender',artist:'Jangan geser aplikasi dari daftar terbaru',artwork:[{src:'icon-512.png',sizes:'512x512',type:'image/png'}]});
+    for(const a of ['play','pause'])try{navigator.mediaSession.setActionHandler(a,()=>alive.play());}catch{}}
+}
+function stopAlive(){alive?.pause();if(navigator.mediaSession)navigator.mediaSession.metadata=null;}
+
 /* ---------- proses utama ---------- */
 let lock=null;
 async function keepAwake(){try{if(job&&document.visibilityState==='visible')lock=await navigator.wakeLock?.request('screen');}catch{}}
@@ -86,10 +105,11 @@ async function assets(){
   return {logo:logoBlob?await createImageBitmap(logoBlob):null,music:opt.music?await dget('music')||null:null,gameplay:await dget('gameplay')||null};
 }
 async function renderClip(c,o,label,base,span){
+  const t0=Date.now();
   const font=await dget('font');
   const r=await R('render',{file:source,clip:c,opt:{...o,font:font?await font.arrayBuffer():null},name:c.id,assets:await assets()},
     ({p,eta})=>status(`${label}: merender ${Math.round(p*100)}% · sisa ±${eta>90?Math.ceil(eta/60)+' menit':Math.ceil(eta)+' detik'}`,base+span*p));
-  Object.assign(c,{fname:r.fname,thumb:r.thumb,done:true,error:''});
+  Object.assign(c,{fname:r.fname,thumb:r.thumb,done:true,error:'',sec:Math.round((Date.now()-t0)/1000)});
 }
 const persist=()=>dset('clips',clips);
 async function run(todo){
@@ -101,7 +121,11 @@ async function run(todo){
       if(!c.groups&&o.sub!=='off'&&c.hasAudio){
         try{status(`${label}: mengambil suara…`,base);
           const pcm=await R('pcm',{file:source,start:c.start,end:c.end});
-          const chunks=await AI({pcm,lang:o.lang,quality:o.quality},p=>status(p.download!==undefined?`Mengunduh AI subtitle (sekali saja) ${Math.round(p.download*100)}% dari ${Math.round(p.mb)} MB`:`${label}: AI sedang mendengarkan…`,base+span*.15));
+          const ask=(threads,data)=>AI({pcm:data,lang:o.lang,quality:o.quality,threads},p=>status(p.download!==undefined?`Mengunduh AI subtitle (sekali saja) ${Math.round(p.download*100)}% dari ${Math.round(p.mb)} MB`:`${label}: AI sedang mendengarkan…`,base+span*.15));
+          const cores=crossOriginIsolated?Math.min(4,navigator.hardwareConcurrency||1):1;
+          let chunks;
+          try{chunks=await ask(cores,pcm.slice());}
+          catch(e){if(cores===1||e.message==='dibatalkan')throw e;aw?.terminate();aw=null;chunks=await ask(1,pcm);}
           c.groups=toGroups(chunks,c.end-c.start);
           if(!c.title)c.title=hookFrom(c.groups);
         }catch(e){if(e.message==='dibatalkan')throw e;aw?.terminate();aw=null;console.warn(e);toast('Subtitle AI gagal (cek internet untuk unduhan pertama). Klip tetap dibuat.',6000);}
@@ -117,10 +141,11 @@ async function run(todo){
     if(me.notif&&window.Notification&&Notification.permission==='granted')
       (await navigator.serviceWorker?.getRegistration())?.showNotification('Keeply',{body:'Klip kamu sudah jadi',icon:'icon-192.png'});
   }catch(e){if(e.message!=='dibatalkan')toast(e.message,6000);}
-  finally{job=null;lock?.release().catch(()=>{});view();}
+  finally{job=null;stopAlive();lock?.release().catch(()=>{});view();}
 }
 async function createClips(){
-  if(opt.layout==='game'&&!await dget('gameplay'))return toast('Pilih dulu video gameplay di Merek & Musik.');
+  startAlive();
+  if(opt.layout==='game'&&!await dget('gameplay'))return stopAlive(),toast('Pilih dulu video gameplay di Merek & Musik.');
   job={text:'Mencari momen terbaik…',p:0};location.hash='#klip';view();keepAwake();
   let todo=[];
   try{
@@ -133,10 +158,10 @@ async function createClips(){
     clips.unshift(...todo);
     await persist();
     try{await dset('source',source);}catch{toast('Ruang HP kurang: render tidak bisa dilanjutkan jika aplikasi ditutup.');}
-  }catch(e){job=null;if(e.message!=='dibatalkan')toast(e.message,6000);return view();}
+  }catch(e){job=null;stopAlive();if(e.message!=='dibatalkan')toast(e.message,6000);return view();}
   job=null;run(todo);
 }
-function cancel(){killWorkers();job=null;view();}
+function cancel(){killWorkers();job=null;stopAlive();view();}
 
 /* ---------- berkas hasil ---------- */
 async function fileOf(c){const d=await navigator.storage.getDirectory();return (await d.getFileHandle(c.fname)).getFile();}
@@ -193,6 +218,7 @@ function editClip(c){
   <p class="small mut" style="margin:8px 0">Gaya mengikuti pengaturan di halaman Buat Klip saat ini.</p><button class="btn ac" id="er">Render ulang</button>`,b=>{
     $('#er',b).onclick=async()=>{
       if(job)return toast('Tunggu proses yang sedang berjalan.');
+      startAlive();
       const src=source&&source.name===c.source?source:await dget('source');
       if(!src||src.name!==c.source)return toast(`Pilih lagi video "${c.source}" di Buat Klip, lalu ulangi.`,6000);
       source=src;
@@ -237,7 +263,7 @@ const pages={
     <h2>Gaya klip</h2>${styleRow('sLayout','▯','Tampilan',LAYOUTS[opt.layout]+' · '+opt.ratio)}${styleRow('sSub',`<span style="color:${opt.color}">HOOK</span>`,'Subtitle',SUBS[opt.sub])}${styleRow('sHook','Aa','Judul pembuka',HOOKS[opt.hook])}
     <h2>Atur klip ini</h2><div class="wraprow">
       <label class="pill">Panjang klip<select id="len">${[[15,30],[30,60],[30,90],[60,120]].map(([a,b])=>`<option value="${a},${b}" ${opt.min===a&&opt.max===b?'selected':''}>${a}–${b}s</option>`).join('')}</select></label>
-      <label class="pill">1080p<input type="checkbox" class="sw" data-sw="hd" ${opt.hd?'checked':''}></label>
+      ${pillSel('Kualitas','res',{540:'540p (cepat)',720:'720p',1080:'1080p (lambat)'})}
       ${pillSel('Bahasa','lang',{indonesian:'Indonesia',english:'Inggris',arabic:'Arab',javanese:'Jawa',sundanese:'Sunda',malay:'Melayu'})}
       ${pillSel('AI subtitle','quality',{cepat:'Cepat',akurat:'Akurat'})}
       <label class="pill">Musik latar<input type="checkbox" class="sw" data-sw="music" ${opt.music?'checked':''}></label>
@@ -258,13 +284,13 @@ const pages={
   klip(m){
     const pending=clips.filter(c=>!c.done);
     m.innerHTML=`<div class="head"><h1>Klip Saya</h1><button class="ib chip" id="bell" aria-label="Notifikasi">${icon('bell')}</button></div>
-    ${job?`<div class="card"><b id="jobText">${esc(job.text)}</b><div class="bar"><i id="jobBar" style="width:${job.p*100}%"></i></div><p class="small mut">Biarkan Keeply tetap terbuka dan layar menyala.</p><button class="btn line" id="stop">Batalkan</button></div>`:
+    ${job?`<div class="card"><b id="jobText">${esc(job.text)}</b><div class="bar"><i id="jobBar" style="width:${job.p*100}%"></i></div><p class="small mut">Boleh matikan layar atau pindah aplikasi. Jangan geser Keeply dari daftar aplikasi terbaru.</p><button class="btn line" id="stop">Batalkan</button></div>`:
       pending.length?`<div class="card"><b>${pending.length} klip belum selesai</b><p class="small mut" style="margin:6px 0 10px">Klip yang sudah jadi tetap aman.</p><button class="btn ac" id="resume">Lanjutkan</button></div>`:''}
     ${clips.length?clips.map(clipRow).join(''):`<div class="card empty"><span class="ico" style="margin:auto">${icon('clip')}</span><h2>Belum ada klip</h2><p class="mut" style="margin-bottom:20px">Yuk mulai dari tab "Buat Klip"!</p><a class="btn auto" href="#buat">${icon('plus')} Buat Klip</a></div>`}`;
     bindClips(m);
     $('#bell').onclick=async()=>{if(!window.Notification)return toast('HP ini tidak mendukung notifikasi.');me.notif=await Notification.requestPermission()==='granted';save('keeply.me',me);toast(me.notif?'Notifikasi aktif.':'Notifikasi tidak diizinkan.');};
     if($('#stop'))$('#stop').onclick=cancel;
-    if($('#resume'))$('#resume').onclick=async()=>{const src=source||await dget('source');const todo=pending.filter(c=>c.source===src?.name);
+    if($('#resume'))$('#resume').onclick=async()=>{startAlive();const src=source||await dget('source');const todo=pending.filter(c=>c.source===src?.name);
       if(!todo.length)return toast(`Pilih lagi video "${pending[0].source}" di Buat Klip, lalu tekan Lanjutkan.`,6000);source=src;run(todo);};
   },
   async merek(m){
@@ -292,7 +318,7 @@ const pages={
       await (await navigator.serviceWorker.getRegistration())?.update();location.reload();}catch{toast('Tidak bisa mengecek. Periksa internet.');}};
   },
   bantuan(m){
-    const qa={'Cara pakai Keeply':'Tekan Buat Klip, pilih video dari HP, atur gaya, lalu tekan Buat. Hasilnya ada di Klip Saya.','Render lama':'Matikan 1080p, pendekkan panjang klip, pilih AI subtitle "Cepat", tutup aplikasi lain, dan sambungkan pengisi daya.','Subtitle tidak muncul':'Unduhan pertama AI butuh internet. Setelah tersimpan bisa dipakai offline. Teks bisa dikoreksi lewat Edit.','Klip gak bisa diunduh':'Buka klip lalu tekan Unduh, atau pakai Bagikan. File ada di HP sehingga tidak memakai kuota.'};
+    const qa={'Cara pakai Keeply':'Tekan Buat Klip, pilih video dari HP, atur gaya, lalu tekan Buat. Hasilnya ada di Klip Saya.','Render lama':'Pilih kualitas 540p, matikan subtitle bila tidak perlu, pendekkan panjang klip, pilih AI subtitle "Cepat", tutup aplikasi lain, dan sambungkan pengisi daya.','Subtitle tidak muncul':'Unduhan pertama AI butuh internet. Setelah tersimpan bisa dipakai offline. Teks bisa dikoreksi lewat Edit.','Klip gak bisa diunduh':'Buka klip lalu tekan Unduh, atau pakai Bagikan. File ada di HP sehingga tidak memakai kuota.'};
     m.innerHTML=`<h1>Pusat Bantuan</h1><div class="card"><div class="row"><span class="ico">${KIPI}</span><div><h3>Kipi</h3><span class="mut small">Asisten Keeply</span></div></div><div id="chat"><div class="msg">Halo, aku Kipi. Pilih pertanyaan di bawah atau ketik soal Keeply.</div></div><div class="wraprow">${Object.keys(qa).map(q=>`<button class="pill" data-q="${q}">${q}</button>`).join('')}</div><form id="ask" style="display:flex;gap:8px;margin-top:12px"><input class="field" placeholder="Tanya apa aja" id="q"><button class="pill">Kirim</button></form></div><a class="card row" href="#panduan">${icon('book')}<b>Buku Panduan</b></a>`;
     const reply=q=>{const low=q.toLowerCase(),key=Object.keys(qa).find(k=>k===q)||(/lama|lambat|lemot/.test(low)?'Render lama':/subtitle|teks/.test(low)?'Subtitle tidak muncul':/unduh|download|simpan/.test(low)?'Klip gak bisa diunduh':/cara|pakai|buat/.test(low)?'Cara pakai Keeply':'');
       $('#chat').insertAdjacentHTML('beforeend',`<div class="msg me">${esc(q)}</div><div class="msg">${key?qa[key]:'Aku belum punya jawabannya. Coba lihat Buku Panduan.'}</div>`);};
@@ -300,10 +326,10 @@ const pages={
     $('#ask').onsubmit=e=>{e.preventDefault();const v=$('#q').value.trim();if(v){reply(v);$('#q').value='';}};
   },
   panduan(m){
-    m.innerHTML=`<h1>Buku Panduan</h1>`+[['Pilih video','MP4 paling aman. Video tidak keluar dari HP.'],['Atur gaya','Rasio, tampilan, subtitle, judul pembuka, logo, dan musik.'],['Buat klip','Biarkan layar menyala sampai selesai. Jika terputus, buka Klip Saya lalu tekan Lanjutkan.'],['Edit','Ubah judul, waktu, posisi potong, atau teks subtitle lalu render ulang.'],['Unduh','Tidak butuh internet.'],['Pasang aplikasi','Buka di Chrome, menu titik tiga, lalu Instal aplikasi.']].map(([a,b],i)=>`<details ${i?'':'open'}><summary>${i+1}. ${a}</summary><p class="mut">${b}</p></details>`).join('');
+    m.innerHTML=`<h1>Buku Panduan</h1>`+[['Pilih video','MP4 paling aman. Video tidak keluar dari HP.'],['Atur gaya','Rasio, tampilan, subtitle, judul pembuka, logo, dan musik.'],['Buat klip','Jangan geser Keeply dari daftar aplikasi terbaru sampai selesai. Jika terputus, buka Klip Saya lalu tekan Lanjutkan.'],['Edit','Ubah judul, waktu, posisi potong, atau teks subtitle lalu render ulang.'],['Unduh','Tidak butuh internet.'],['Pasang aplikasi','Buka di Chrome, menu titik tiga, lalu Instal aplikasi.']].map(([a,b],i)=>`<details ${i?'':'open'}><summary>${i+1}. ${a}</summary><p class="mut">${b}</p></details>`).join('');
   }
 };
-const clipRow=c=>`<button class="card row" data-clip="${c.id}" style="padding:12px"><span class="thumb" data-thumb="${c.id}"></span><span class="grow"><b>${esc(c.title||'Klip '+mmss(c.start))}</b><br><span class="small mut">${mmss(c.start)}–${mmss(c.end)} · ${mmss(c.end-c.start)}</span><br><span class="small mut">${c.done?'Siap diunduh':c.error?'Gagal: '+esc(c.error):'Belum selesai'}</span></span>${icon('chev')}</button>`;
+const clipRow=c=>`<button class="card row" data-clip="${c.id}" style="padding:12px"><span class="thumb" data-thumb="${c.id}"></span><span class="grow"><b>${esc(c.title||'Klip '+mmss(c.start))}</b><br><span class="small mut">${mmss(c.start)}–${mmss(c.end)} · ${mmss(c.end-c.start)}</span><br><span class="small mut">${c.done?'Siap diunduh'+(c.sec?' · render '+mmss(c.sec):''):c.error?'Gagal: '+esc(c.error):'Belum selesai'}</span></span>${icon('chev')}</button>`;
 let urls=[];
 function bindClips(m){$$('[data-thumb]',m).forEach(el=>{const c=clips.find(x=>x.id===el.dataset.thumb);if(c?.thumb){const u=URL.createObjectURL(c.thumb);urls.push(u);el.style.backgroundImage=`url(${u})`;}});
   $$('[data-clip]',m).forEach(el=>el.onclick=()=>{const c=clips.find(x=>x.id===el.dataset.clip);if(c.done)openClip(c);else if(!job)remove(c);});}
@@ -317,7 +343,7 @@ function chrome(){
   $('#nav').innerHTML=link('klip','clip','Klip Saya')+link('merek','pal','Merek')+link('buat','plus','Buat Klip','mid')+link('akun','user','Akun')+link('bantuan','help','Bantuan');
   const d=(h,i,n)=>`<a href="#${h}" class="${r===h?'on':''}">${icon(i)}${n}</a>`;
   $('#drawer').innerHTML=`<p class="mut small" style="padding:6px 13px">Beranda</p>${d('buat','plus','Buat Klip')}${d('klip','clip','Klip Saya')}${d('merek','pal','Merek &amp; Musik')}${d('akun','user','Pusat Akun')}<span class="sp"></span>${d('panduan','book','Buku Panduan')}${d('bantuan','help','Bantuan')}`;
-  $('#fab').style.display=r==='bantuan'||r==='buat'&&source?'none':'';
+  $('#fab').style.display=r==='bantuan'||r==='klip'||r==='buat'&&source?'none':'';
 }
 const keep=fn=>{const y=scrollY;fn();scrollTo(0,y);};
 function view(){urls.forEach(URL.revokeObjectURL);urls=[];chrome();const y=scrollY;pages[route()]($('#main'));scrollTo(0,y);}
@@ -330,5 +356,8 @@ addEventListener('online',chrome);addEventListener('offline',chrome);
 let prompt_;addEventListener('beforeinstallprompt',e=>{e.preventDefault();prompt_=e;$('#installBtn').hidden=false;});
 $('#installBtn').onclick=()=>{prompt_?.prompt();$('#installBtn').hidden=true;};
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+// muat ulang sekali agar header isolasi dari service worker aktif
+if('serviceWorker' in navigator&&!crossOriginIsolated){const go=()=>{if(!job&&!source&&!sessionStorage.getItem('iso')){sessionStorage.setItem('iso','1');location.reload();}};
+  navigator.serviceWorker.ready.then(()=>navigator.serviceWorker.controller?go():navigator.serviceWorker.addEventListener('controllerchange',go,{once:true}));}
 (async()=>{clips=await dget('clips').catch(()=>null)||[];view();
   if(!window.VideoEncoder)toast('Browser ini belum bisa merender video. Buka di Chrome Android terbaru.',10000);})();

@@ -1,7 +1,14 @@
-KEEPLY 1.0
+KEEPLY 1.1
 Pasang: unggah SEMUA file (tanpa folder) ke repo GitHub, lalu Settings > Pages > branch main.
 Buka link-nya di Chrome HP, menu titik tiga > Instal aplikasi.
 Saat update: unggah file baru menimpa yang lama, lalu di aplikasi buka Akun > Cek pembaruan.
+
+Catatan versi 1.1
+- Dicoba tetap merender saat layar mati / pindah aplikasi (memutar suara sangat pelan; musik lain bisa terjeda)
+- Kualitas 540p untuk render lebih cepat; 720p/1080p tetap ada
+- Encoder perangkat keras diutamakan
+- AI subtitle memakai beberapa inti prosesor
+- Tiap klip menampilkan lama render
 
 Catatan versi 1.0
 - Video dari HP, render di latar (30 fps tetap), hasil tersimpan di HP
